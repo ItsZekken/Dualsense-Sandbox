@@ -143,6 +143,22 @@ input[type="range"].limen-slider::-moz-range-thumb {
   outline-offset: 2px;
 }
 
+/* --- CHROMA // 94 --- */
+.exp-chroma {
+  --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  background-color: #0b0c0e;
+  color: #f1f2f5;
+  font-family: var(--font-sans);
+}
+
+.exp-chroma button:focus-visible,
+.exp-chroma input:focus-visible {
+  outline: 2px solid #ff5a1f;
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

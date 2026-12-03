@@ -9,7 +9,7 @@
 [![React](https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev/)
 [![WebHID](https://img.shields.io/badge/WebHID-USB%20%2B%20Bluetooth-0070D1?style=flat-square&logo=playstation&logoColor=white)](https://developer.mozilla.org/en-US/docs/Web/API/WebHID_API)
-[![Tests](https://img.shields.io/badge/Tests-28%20Passing-38F2B8?style=flat-square)](#development)
+[![Tests](https://img.shields.io/badge/Tests-32%20Passing-38F2B8?style=flat-square)](#development)
 
 </div>
 
@@ -28,6 +28,7 @@
 | **`01`** | **LIMEN** | `BINAURAL SYNTH` | Harmonic physics field · `R2` tension wall & singularity coil · `L2` gravity pulse · 6-axis IMU tilt & shake harmonic bloom · Capacitive touchpad pitch ribbon · 3D HRTF binaural audio |
 | **`02`** | **HADAL // 10920** | `SONAR SURVIVAL` | Blind P39 phosphor CRT sonar descent (`4,200m → 10,920m`) · `R2` sonar breakaway detent & tactile safe-cracking · `L2` silent running · Gyro hydrophone aiming · Touchpad carrier tuning |
 | **`03`** | **SLIPANGLE // 01** | `TRACTION PHYSICS` | Architectural top-down drift & telemetry sandbox · `L2` progressive hydraulic brake slope + ABS shudder · `R2` throttle load + traction breakaway flutter · Asymmetric left/right curb rumble · Live 5-LED RPM tachometer · Touchpad brake bias |
+| **`04`** | **CHROMA // 94** | `GYRO AEROSOL` | Vertical 90° **Can Grip** gyro spray painting · 1D steel mixing ball shake physics & PSI recharge · `R2` adaptive pneumatic valve & low-PSI sputter · Surface relief heightmaps & gravity drips · Multi-layer acetate stencils peeled via **Touchpad** |
 
 ---
 
@@ -89,7 +90,8 @@ src/
 └── experiences/                 # Code-split, self-contained experiences
     ├── limen/
     ├── hadal/
-    └── slipangle/
+    ├── slipangle/
+    └── chroma/
 ```
 
 ### Adding a New Experience

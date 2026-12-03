@@ -84,6 +84,23 @@ export class HubAudioEngine {
       return;
     }
 
+    if (expId === 'chroma') {
+      // Short crisp aerosol valve burst + metallic mixing-ball tick
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2150, now);
+      osc.frequency.exponentialRampToValueAtTime(1480, now + 0.032);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.065, now + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + 0.05);
+      return;
+    }
+
     // SLIPANGLE: crisp mechanical Swiss rotary switch detent click
     const osc = ctx.createOscillator();
     osc.type = 'triangle';

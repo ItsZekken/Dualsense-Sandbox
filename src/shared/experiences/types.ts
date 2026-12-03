@@ -1,9 +1,9 @@
 import type { ComponentType, LazyExoticComponent, RefObject } from 'react';
 import type { RGB } from '../dualsense/protocol';
 
-export type ExperienceId = 'limen' | 'hadal' | 'slipangle';
+export type ExperienceId = 'limen' | 'hadal' | 'slipangle' | 'chroma';
 
-export type SensorBadgeId = 'L2/R2' | 'GYRO' | 'TOUCH' | 'HRTF';
+export type SensorBadgeId = 'L2/R2' | 'GYRO' | 'ACCEL' | 'TOUCH' | 'HRTF';
 
 export interface HubLiveTelemetry {
   lx: number;

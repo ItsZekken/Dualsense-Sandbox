@@ -42,7 +42,7 @@ export function HeroColumn({
         }
       }}
       style={{
-        flexGrow: launching ? 6 : active ? 1.45 : 0.85,
+        flexGrow: launching ? 6 : active ? 1.55 : 0.82,
         flexBasis: 0,
         transition:
           'flex-grow 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease, border-color 300ms ease',
@@ -101,7 +101,7 @@ export function HeroColumn({
       />
 
       {/* Minimalist Architectural Content Overlay (Zero Paragraphs) */}
-      <div className="relative z-10 h-full flex flex-col justify-between px-6 sm:px-8 pt-20 pb-20 pointer-events-none">
+      <div className="relative z-10 h-full flex flex-col justify-between px-4 sm:px-6 lg:px-7 pt-20 pb-20 pointer-events-none">
         {/* Top Row: Index Number Only */}
         <div className="flex items-center justify-between">
           <span
@@ -123,13 +123,13 @@ export function HeroColumn({
 
         {/* Bottom Lockup: Title + 2-Word Tag + Sensor Micro-Chips */}
         <div
-          className="transition-transform duration-300"
+          className="transition-transform duration-300 min-w-0"
           style={{
             transform: active ? 'translateY(0px)' : 'translateY(6px)',
           }}
         >
           <div
-            className="font-mono text-[10px] tracking-[0.28em] uppercase mb-2 transition-colors duration-300"
+            className="font-mono text-[9px] sm:text-[10px] tracking-[0.24em] uppercase mb-2 truncate transition-colors duration-300"
             style={{
               color: active ? experience.accentHex : 'rgba(255,255,255,0.42)',
             }}
@@ -138,7 +138,7 @@ export function HeroColumn({
           </div>
 
           <h2
-            className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-[0.06em] uppercase leading-none transition-colors duration-300"
+            className="font-display text-xl sm:text-2xl lg:text-3xl font-bold tracking-[0.05em] uppercase leading-tight break-words transition-colors duration-300"
             style={{
               color: active ? '#f4f6fa' : 'rgba(255,255,255,0.58)',
             }}
@@ -147,11 +147,11 @@ export function HeroColumn({
           </h2>
 
           {/* Sensor Capability Micro-Chips */}
-          <div className="mt-5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-4 flex flex-wrap items-center gap-1.5">
             {experience.sensors.map((sensor) => (
               <span
                 key={sensor}
-                className="inline-flex items-center gap-1.5 px-2 py-1 border font-mono text-[9px] tracking-[0.16em] uppercase transition-colors duration-300"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 border font-mono text-[8.5px] sm:text-[9px] tracking-[0.14em] uppercase transition-colors duration-300 whitespace-nowrap"
                 style={{
                   borderColor: active ? `${experience.accentHex}44` : 'rgba(255,255,255,0.10)',
                   backgroundColor: active ? 'rgba(6,7,10,0.58)' : 'rgba(6,7,10,0.36)',

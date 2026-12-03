@@ -82,6 +82,12 @@ export function SensorMicroIcon({ sensor }: { sensor: SensorBadgeId }) {
           <circle cx="7" cy="7" r="1" fill="currentColor" />
         </svg>
       );
+    case 'ACCEL':
+      return (
+        <svg viewBox="0 0 14 14" fill="none" className="w-3 h-3" aria-hidden="true">
+          <path d="M7 2V12M4.5 4.5L7 2L9.5 4.5M4.5 9.5L7 12L9.5 9.5" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
     case 'TOUCH':
       return (
         <svg viewBox="0 0 14 14" fill="none" className="w-3 h-3" aria-hidden="true">

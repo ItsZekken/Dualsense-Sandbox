@@ -1,5 +1,10 @@
 import { lazy } from 'react';
-import { HadalHeroArt, LimenHeroArt, SlipangleHeroArt } from '@shell/art';
+import {
+  ChromaHeroArt,
+  HadalHeroArt,
+  LimenHeroArt,
+  SlipangleHeroArt,
+} from '@shell/art';
 import type { ExperienceId, ExperienceMetadata } from './types';
 
 export const EXPERIENCES: readonly ExperienceMetadata[] = [
@@ -44,6 +49,20 @@ export const EXPERIENCES: readonly ExperienceMetadata[] = [
     sensors: ['L2/R2', 'GYRO', 'TOUCH', 'HRTF'],
     heroArt: SlipangleHeroArt,
     component: lazy(() => import('@experiences/slipangle')),
+  },
+  {
+    id: 'chroma',
+    index: '04',
+    code: '04 // CHROMA',
+    title: 'CHROMA // 94',
+    tag: 'GYRO AEROSOL',
+    accentHex: '#ff5a1f',
+    secondaryHex: '#22d3ee',
+    surfaceHex: '#0b0c0e',
+    lightbarRgb: { r: 255, g: 90, b: 31 },
+    sensors: ['GYRO', 'ACCEL', 'L2/R2', 'TOUCH'],
+    heroArt: ChromaHeroArt,
+    component: lazy(() => import('@experiences/chroma')),
   },
 ] as const;
 
