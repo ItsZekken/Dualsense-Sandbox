@@ -19,6 +19,7 @@ import { createCanPhysicsState, stepCanPhysics } from './engine/canPhysics';
 import { computeChromaHaptics } from './engine/haptics';
 import { ChromaInputAdapter } from './engine/input';
 import { ChromaPainterEngine, evaluateStencilCoverage } from './engine/painter';
+import { ChromaScene3D } from './engine/scene3d';
 import type {
   ChromaHudSnapshot,
   ChromaMode,
@@ -237,7 +238,8 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
     if (!canvas) return;
 
     const initialSurf = getSurfaceById(simRef.current.surfaceId);
-    const painter = new ChromaPainterEngine(canvas, initialSurf);
+    const painter = new ChromaPainterEngine(initialSurf);
+    const scene3d = new ChromaScene3D(canvas, painter);
     const input = new ChromaInputAdapter();
     const audio = new ChromaAudioEngine();
 
@@ -246,7 +248,7 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
     audioRef.current = audio;
 
     const syncResize = () => {
-      painter.resize(window.innerWidth, window.innerHeight);
+      scene3d.resize(window.innerWidth, window.innerHeight);
     };
     syncResize();
     window.addEventListener('resize', syncResize);
@@ -339,21 +341,29 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
 
         const pigment = getPigmentById(sim.pigmentId);
         const nozzle = getNozzleById(sim.nozzleId);
-        painter.render({
-          reticleNormX: 0.5,
-          reticleNormY: 0.5,
-          distance: 0.3,
+        scene3d.render({
+          aimX: 0.5,
+          aimY: 0.5,
+          distance: 0.35,
+          valveOpen: 0,
+          effectiveFlow: 0,
           nozzle,
           nozzleAngleRad: frame.nozzleAngleRad,
           pigment,
+          surfaceId: sim.surfaceId,
           psi: sim.can.psi,
+          topHitImpulse: 0,
+          bottomHitImpulse: 0,
+          manualShakeIntensity: 0,
           peelReady: false,
           peelProgress: 0,
           rulerActive: false,
           rulerAnchorX: 0.5,
           rulerAnchorY: 0.5,
           rulerAngleRad: 0,
+          isCalibrating: true,
           timeSec,
+          dt,
         });
         input.sendHaptics(
           computeChromaHaptics({
@@ -381,21 +391,29 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         const pigment = getPigmentById(sim.pigmentId);
         const nozzle = getNozzleById(sim.nozzleId);
         painter.stepDrips(dt);
-        painter.render({
-          reticleNormX: frame.aimX,
-          reticleNormY: frame.aimY,
+        scene3d.render({
+          aimX: frame.aimX,
+          aimY: frame.aimY,
           distance: frame.distance,
+          valveOpen: 0,
+          effectiveFlow: 0,
           nozzle,
           nozzleAngleRad: frame.nozzleAngleRad,
           pigment,
+          surfaceId: sim.surfaceId,
           psi: sim.can.psi,
+          topHitImpulse: 0,
+          bottomHitImpulse: 0,
+          manualShakeIntensity: 0,
           peelReady: false,
           peelProgress: 0,
           rulerActive: false,
           rulerAnchorX: 0.5,
           rulerAnchorY: 0.5,
           rulerAngleRad: 0,
+          isCalibrating: true,
           timeSec,
+          dt,
         });
         input.sendHaptics(
           computeChromaHaptics({
@@ -464,11 +482,17 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         if (painter.undo()) audio.triggerCapClick();
       }
 
+      // Project mouse screen coords cleanly onto the 3D perspective wall UV (gyro/stick aim directly in wall UV)
+      const wallAim =
+        frame.source === 'kbm'
+          ? scene3d.projectPointerToWallUv(frame.aimX, frame.aimY)
+          : { normX: frame.aimX, normY: frame.aimY };
+
       if (frame.toggleRuler && sim.mode === 'freewall') {
         sim.rulerActive = !sim.rulerActive;
         if (sim.rulerActive) {
-          sim.rulerAnchorX = frame.aimX;
-          sim.rulerAnchorY = frame.aimY;
+          sim.rulerAnchorX = wallAim.normX;
+          sim.rulerAnchorY = wallAim.normY;
           sim.rulerAngleRad = frame.nozzleAngleRad;
         }
         audio.triggerCapClick();
@@ -505,11 +529,11 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
       }
       sim.wasSprayingStroke = sprayingNow;
 
-      // Apply pressurized aerosol paint stroke
+      // Apply pressurized velvety aerosol paint stroke onto live PBR maps
       if (sprayingNow) {
         const cov = painter.applySpray({
-          normX: frame.aimX,
-          normY: frame.aimY,
+          normX: wallAim.normX,
+          normY: wallAim.normY,
           flow: effectiveFlow,
           distance: frame.distance,
           nozzle,
@@ -524,12 +548,16 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         });
         if (sim.mode === 'contracts') {
           sim.coveragePct = cov;
-          if (cov >= STENCIL_PEEL_COVERAGE_THRESHOLD) {
+          if (!sim.peelReady && cov >= STENCIL_PEEL_COVERAGE_THRESHOLD) {
             sim.peelReady = true;
+            painter.refreshAcetateOverlay(true);
           }
         }
-      } else if (sim.mode === 'contracts') {
-        sim.coveragePct = evaluateStencilCoverage(painter.coverageGrid);
+      } else {
+        painter.endStroke();
+        if (sim.mode === 'contracts') {
+          sim.coveragePct = evaluateStencilCoverage(painter.coverageGrid);
+        }
       }
 
       // Handle Touchpad / Drag Stencil Peel Ritual
@@ -547,23 +575,31 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         sim.peelVelocity = Math.max(0, sim.peelVelocity - dt * 8);
       }
 
-      // Step gravity drips & render composite canvas
+      // Step glossy gravity drips & render 3D PBR architectural scene
       painter.stepDrips(dt);
-      painter.render({
-        reticleNormX: frame.aimX,
-        reticleNormY: frame.aimY,
+      scene3d.render({
+        aimX: wallAim.normX,
+        aimY: wallAim.normY,
         distance: frame.distance,
+        valveOpen: frame.peelActive ? 0 : frame.valveOpen,
+        effectiveFlow: sprayingNow ? effectiveFlow : 0,
         nozzle,
         nozzleAngleRad: frame.nozzleAngleRad,
         pigment,
+        surfaceId: sim.surfaceId,
         psi: sim.can.psi,
+        topHitImpulse: sim.can.topHitImpulse,
+        bottomHitImpulse: sim.can.bottomHitImpulse,
+        manualShakeIntensity: frame.manualShakeIntensity,
         peelReady: sim.mode === 'contracts' && sim.peelReady,
         peelProgress: sim.peelProgress,
         rulerActive: sim.mode === 'freewall' && sim.rulerActive,
         rulerAnchorX: sim.rulerAnchorX,
         rulerAnchorY: sim.rulerAnchorY,
         rulerAngleRad: sim.rulerAngleRad,
+        isCalibrating: false,
         timeSec,
+        dt,
       });
 
       // Update Web Audio & DualSense 30Hz Haptics
@@ -631,6 +667,7 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
       window.removeEventListener('pointerdown', onFirstPointer);
       input.detach();
       audio.dispose();
+      scene3d.dispose();
       dualsenseService.resetToIdle();
     };
   }, [handleConfirmGrip, handleNextContract, handleSelectMode, loadContractLayer]);

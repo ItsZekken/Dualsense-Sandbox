@@ -9,10 +9,12 @@ import type {
 } from '../types';
 
 export const MAX_ACTIVE_DRIPS = 220;
-const HEIGHTMAP_W = 256;
-const HEIGHTMAP_H = 144;
+export const WALL_TEX_W = 1536;
+export const WALL_TEX_H = 960;
+const PBR_AUX_W = 512;
+const PBR_AUX_H = 320;
 const WET_W = 160;
-const WET_H = 90;
+const WET_H = 100;
 const COV_W = 144;
 const COV_H = 96;
 const MAX_UNDO_SNAPSHOTS = 10;
@@ -20,7 +22,6 @@ const MAX_UNDO_SNAPSHOTS = 10;
 export interface StencilCoverageGrid {
   width: number;
   height: number;
-  /** 0 = masked out, 1 = open cutout unpainted, 2 = open cutout painted */
   cells: Uint8Array;
   totalOpenCells: number;
   paintedOpenCells: number;
@@ -39,9 +40,6 @@ export function createStencilCoverageGrid(
   };
 }
 
-/**
- * Pure point-in-polygon ray casting test in normalized [0..1] stencil space.
- */
 function pointInPolygon(x: number, y: number, pts: readonly [number, number][]): boolean {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
@@ -56,9 +54,6 @@ function pointInPolygon(x: number, y: number, pts: readonly [number, number][]):
   return inside;
 }
 
-/**
- * Pure point-in-shape test for all geometric StencilShape primitives.
- */
 export function pointInStencilShape(x: number, y: number, shape: StencilShape): boolean {
   switch (shape.kind) {
     case 'polygon':
@@ -111,9 +106,6 @@ export function pointInStencilShape(x: number, y: number, shape: StencilShape): 
   }
 }
 
-/**
- * Rasterizes a stencil layer into the lightweight coverage grid for O(brush) live evaluation.
- */
 export function rasterizeStencilCoverage(
   grid: StencilCoverageGrid,
   layer: StencilLayerSpec
@@ -137,10 +129,6 @@ export function rasterizeStencilCoverage(
   grid.paintedOpenCells = 0;
 }
 
-/**
- * Marks open cells inside a normalized spray circle `(nx, ny, radiusNorm)` as painted
- * and returns the updated coverage percentage (0..100).
- */
 export function stampStencilCoverage(
   grid: StencilCoverageGrid,
   nx: number,
@@ -192,24 +180,24 @@ interface DripParticle {
   vx: number;
   vy: number;
   radius: number;
-  volume: number; // remaining wet paint volume (0..1)
+  volume: number;
   r: number;
   g: number;
   b: number;
 }
 
 export interface SprayStrokeParams {
-  normX: number; // 0..1 viewport
-  normY: number; // 0..1 viewport
-  flow: number; // 0..1 effective pressurized paint flow
-  distance: number; // 0 = close to wall (dense/wet), 1 = far (wide/soft mist)
+  normX: number; // 0..1 on mural wall
+  normY: number; // 0..1 on mural wall
+  flow: number;
+  distance: number; // 0 = close (dense/glossy/wet), 1 = far (wide/feathered mist)
   nozzle: NozzleSpec;
   nozzleAngleRad: number;
   pigment: PigmentSpec;
   lowPressure: boolean;
   rulerActive: boolean;
-  rulerAnchorX: number; // 0..1
-  rulerAnchorY: number; // 0..1
+  rulerAnchorX: number;
+  rulerAnchorY: number;
   rulerAngleRad: number;
   dt: number;
 }
@@ -222,17 +210,82 @@ export interface MuralRect {
 }
 
 /**
- * 60fps Multi-Layer 2D Aerosol Painting Engine for CHROMA // 94.
- * Layers:
- *  1. Baked procedural wall surface + Uint8Array relief heightmap
- *  2. Persistent paint canvas (Gaussian atomized particles + baked matte drips)
- *  3. Pre-allocated active wetness grid & gravity drips pool (<= 220 drips)
- *  4. Translucent acetate stencil overlay with overspray & real-time peel curl
- *  5. Dynamic nozzle reticle & straight-edge masking ruler
+ * Generates an organic, velvety 192×192 Gaussian airbrush brush mask (smooth radial mist +
+ * ultra-fine micro-grain — zero MS-Paint circles!).
+ */
+function createAirbrushMaskCanvas(size = 192): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const rand = createMulberry32Signed(0x7c94ae11);
+  const half = size * 0.5;
+
+  for (let y = 0; y < size; y++) {
+    const dy = (y - half) / half;
+    for (let x = 0; x < size; x++) {
+      const dx = (x - half) / half;
+      const r2 = dx * dx + dy * dy;
+      const idx = (y * size + x) * 4;
+      if (r2 >= 1) {
+        img.data[idx + 3] = 0;
+        continue;
+      }
+      const r = Math.sqrt(r2);
+      // Velvety Gaussian core + soft mist shoulder
+      const gauss = Math.exp(-r2 * 4.2) * (1 - r * r);
+      // Fine aerosol micro-grain increases subtly in the outer overspray feather
+      const grain = 0.88 + rand() * (0.12 + r * 0.28);
+      const alpha = clamp(gauss * grain, 0, 1);
+
+      img.data[idx] = 255;
+      img.data[idx + 1] = 255;
+      img.data[idx + 2] = 255;
+      img.data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+/**
+ * Generates a fine overspray speckle stamp for realistic low-PSI sputtering and outer mist texture.
+ */
+function createMistSpeckleCanvas(size = 192): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const rand = createMulberry32Signed(0x94c0ffee);
+  const half = size * 0.5;
+
+  for (let i = 0; i < 420; i++) {
+    const angle = (rand() + 1) * Math.PI;
+    const dist = Math.pow(Math.abs(rand()), 0.72) * (half - 4);
+    const px = half + Math.cos(angle) * dist;
+    const py = half + Math.sin(angle) * dist;
+    const dotR = 0.55 + Math.abs(rand()) * 1.45 * (1 - dist / half);
+    const a = (1 - dist / half) * (0.28 + Math.abs(rand()) * 0.52);
+    ctx.fillStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(px, py, dotR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return c;
+}
+
+/**
+ * High-Resolution PBR Texture & Aerosol Painting Engine for CHROMA // 94.
+ * Drives live Three.js CanvasTextures:
+ * - `compositeCanvas` (1536×960): Baked surface + velvety acrylic paint + baked matte drips
+ * - `bumpCanvas` (512×320): Surface relief heightmap + raised thick wet drips
+ * - `roughnessCanvas` (512×320): Dynamic wet-to-matte PBR specular gloss map
+ * - `acetateCanvas` (1536×960): Translucent stencil film with cutouts & real overspray
  */
 export class ChromaPainterEngine {
-  private mainCanvas: HTMLCanvasElement;
-  private mainCtx: CanvasRenderingContext2D;
+  public readonly compositeCanvas: HTMLCanvasElement;
+  private compositeCtx: CanvasRenderingContext2D;
 
   private surfaceCanvas: HTMLCanvasElement;
   private surfaceCtx: CanvasRenderingContext2D;
@@ -240,43 +293,92 @@ export class ChromaPainterEngine {
   private paintCanvas: HTMLCanvasElement;
   private paintCtx: CanvasRenderingContext2D;
 
-  private acetateCanvas: HTMLCanvasElement;
-  private acetateCtx: CanvasRenderingContext2D;
+  public readonly bumpCanvas: HTMLCanvasElement;
+  private bumpCtx: CanvasRenderingContext2D;
 
-  private heightmap = new Uint8Array(HEIGHTMAP_W * HEIGHTMAP_H);
+  public readonly roughnessCanvas: HTMLCanvasElement;
+  private roughnessCtx: CanvasRenderingContext2D;
+
+  public readonly acetateCanvas: HTMLCanvasElement;
+  private acetateCtx: CanvasRenderingContext2D;
+  private acetateOversprayCanvas: HTMLCanvasElement;
+  private acetateOversprayCtx: CanvasRenderingContext2D;
+
+  // Cached airbrush stamps (zero per-frame allocation)
+  private airbrushMask: HTMLCanvasElement;
+  private mistMask: HTMLCanvasElement;
+  private tintedAirbrush: HTMLCanvasElement;
+  private tintedAirbrushCtx: CanvasRenderingContext2D;
+  private tintedMist: HTMLCanvasElement;
+  private tintedMistCtx: CanvasRenderingContext2D;
+  private lastTintedHex = '';
+
+  private heightmap = new Uint8Array(PBR_AUX_W * PBR_AUX_H);
   private wetness = new Float32Array(WET_W * WET_H);
   private drips: DripParticle[] = [];
   private activeDripCount = 0;
   public totalDripsSpawned = 0;
 
-  private width = 1280;
-  private height = 720;
-  private dpr = 1;
-
   private surface: SurfaceSpec;
   private activeStencil: StencilLayerSpec | null = null;
   private stencilClipPath: Path2D | null = null;
   public readonly coverageGrid: StencilCoverageGrid = createStencilCoverageGrid();
-  private muralRect: MuralRect = { x: 240, y: 80, w: 800, h: 560 };
+  public readonly muralRect: MuralRect;
 
   private undoStack: HTMLCanvasElement[] = [];
 
-  constructor(canvas: HTMLCanvasElement, initialSurface: SurfaceSpec) {
-    this.mainCanvas = canvas;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) throw new Error('2D context unavailable');
-    this.mainCtx = ctx;
+  // Continuous stroke interpolation tracking
+  private prevStrokeX: number | null = null;
+  private prevStrokeY: number | null = null;
 
-    this.surfaceCanvas = document.createElement('canvas');
+  // Dirty flags for Three.js GPU texture uploads
+  public albedoDirty = true;
+  public bumpDirty = true;
+  public roughnessDirty = true;
+  public acetateDirty = true;
+  private roughnessDryAccum = 0;
+
+  constructor(initialSurface: SurfaceSpec) {
+    this.surface = initialSurface;
+
+    this.compositeCanvas = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
+    this.compositeCtx = this.compositeCanvas.getContext('2d', { alpha: false })!;
+
+    this.surfaceCanvas = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
     this.surfaceCtx = this.surfaceCanvas.getContext('2d', { alpha: false })!;
 
-    this.paintCanvas = document.createElement('canvas');
+    this.paintCanvas = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
     this.paintCtx = this.paintCanvas.getContext('2d')!;
 
-    this.acetateCanvas = document.createElement('canvas');
+    this.bumpCanvas = this.makeCanvas(PBR_AUX_W, PBR_AUX_H);
+    this.bumpCtx = this.bumpCanvas.getContext('2d', { alpha: false })!;
+
+    this.roughnessCanvas = this.makeCanvas(PBR_AUX_W, PBR_AUX_H);
+    this.roughnessCtx = this.roughnessCanvas.getContext('2d', { alpha: false })!;
+
+    this.acetateCanvas = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
     this.acetateCtx = this.acetateCanvas.getContext('2d')!;
 
-    this.surface = initialSurface;
+    this.acetateOversprayCanvas = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
+    this.acetateOversprayCtx = this.acetateOversprayCanvas.getContext('2d')!;
+
+    this.airbrushMask = createAirbrushMaskCanvas(192);
+    this.mistMask = createMistSpeckleCanvas(192);
+
+    this.tintedAirbrush = this.makeCanvas(192, 192);
+    this.tintedAirbrushCtx = this.tintedAirbrush.getContext('2d')!;
+    this.tintedMist = this.makeCanvas(192, 192);
+    this.tintedMistCtx = this.tintedMist.getContext('2d')!;
+
+    // Centered poster/mural frame inside the 1536×960 wall texture
+    const frameH = WALL_TEX_H * 0.82;
+    const frameW = frameH * 1.18;
+    this.muralRect = {
+      x: (WALL_TEX_W - frameW) * 0.5,
+      y: (WALL_TEX_H - frameH) * 0.5,
+      w: frameW,
+      h: frameH,
+    };
 
     for (let i = 0; i < MAX_ACTIVE_DRIPS; i++) {
       this.drips.push({
@@ -292,82 +394,79 @@ export class ChromaPainterEngine {
         b: 31,
       });
     }
+
+    this.bakeSurface(initialSurface);
+    this.recompositeWall();
   }
 
-  public resize(cssW: number, cssH: number): void {
-    const safeW = Math.max(320, Math.floor(cssW));
-    const safeH = Math.max(240, Math.floor(cssH));
-    const nextDpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    if (safeW === this.width && safeH === this.height && nextDpr === this.dpr) return;
+  private makeCanvas(w: number, h: number): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
 
-    // Preserve existing artwork across viewport resizes
-    let snapshot: HTMLCanvasElement | null = null;
-    if (this.paintCanvas.width > 0 && this.paintCanvas.height > 0) {
-      snapshot = document.createElement('canvas');
-      snapshot.width = this.paintCanvas.width;
-      snapshot.height = this.paintCanvas.height;
-      snapshot.getContext('2d')?.drawImage(this.paintCanvas, 0, 0);
-    }
+  private ensureTintedStamps(hex: string): void {
+    if (this.lastTintedHex === hex) return;
+    this.lastTintedHex = hex;
 
-    this.width = safeW;
-    this.height = safeH;
-    this.dpr = nextDpr;
-
-    const pxW = Math.floor(safeW * nextDpr);
-    const pxH = Math.floor(safeH * nextDpr);
-
-    for (const c of [this.mainCanvas, this.surfaceCanvas, this.paintCanvas, this.acetateCanvas]) {
-      c.width = pxW;
-      c.height = pxH;
-    }
-
-    this.mainCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
-    this.surfaceCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
-    this.paintCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
-    this.acetateCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
-
-    // Centered architectural poster/mural frame for stencil contracts
-    const frameH = Math.min(safeH * 0.78, safeW * 0.72);
-    const frameW = Math.min(safeW * 0.78, frameH * 1.15);
-    this.muralRect = {
-      x: (safeW - frameW) * 0.5,
-      y: (safeH - frameH) * 0.5,
-      w: frameW,
-      h: frameH,
+    const tint = (
+      dstCtx: CanvasRenderingContext2D,
+      mask: HTMLCanvasElement
+    ) => {
+      dstCtx.globalCompositeOperation = 'source-over';
+      dstCtx.clearRect(0, 0, 192, 192);
+      dstCtx.drawImage(mask, 0, 0);
+      dstCtx.globalCompositeOperation = 'source-in';
+      dstCtx.fillStyle = hex;
+      dstCtx.fillRect(0, 0, 192, 192);
+      dstCtx.globalCompositeOperation = 'source-over';
     };
 
-    this.bakeSurface(this.surface);
+    tint(this.tintedAirbrushCtx, this.airbrushMask);
+    tint(this.tintedMistCtx, this.mistMask);
+  }
 
-    if (snapshot) {
-      this.paintCtx.drawImage(snapshot, 0, 0, safeW, safeH);
-    }
-
-    if (this.activeStencil) {
-      this.rebuildStencilPath();
-    }
+  public endStroke(): void {
+    this.prevStrokeX = null;
+    this.prevStrokeY = null;
   }
 
   public setSurface(spec: SurfaceSpec): void {
     this.surface = spec;
     this.bakeSurface(spec);
+    this.recompositeWall();
+  }
+
+  public hasActiveStencil(): boolean {
+    return this.activeStencil !== null;
   }
 
   public setStencilLayer(layer: StencilLayerSpec | null): void {
     this.activeStencil = layer;
-    this.acetateCtx.clearRect(0, 0, this.width, this.height);
+    this.acetateOversprayCtx.clearRect(0, 0, WALL_TEX_W, WALL_TEX_H);
+    this.endStroke();
     if (layer) {
       rasterizeStencilCoverage(this.coverageGrid, layer);
       this.rebuildStencilPath();
+      this.rebuildAcetateTexture(false);
     } else {
       this.stencilClipPath = null;
       this.coverageGrid.totalOpenCells = 0;
       this.coverageGrid.paintedOpenCells = 0;
+      this.acetateCtx.clearRect(0, 0, WALL_TEX_W, WALL_TEX_H);
+      this.acetateDirty = true;
     }
   }
 
+  public refreshAcetateOverlay(peelReady: boolean): void {
+    if (!this.activeStencil) return;
+    this.rebuildAcetateTexture(peelReady);
+  }
+
   public clearWall(): void {
-    this.paintCtx.clearRect(0, 0, this.width, this.height);
-    this.acetateCtx.clearRect(0, 0, this.width, this.height);
+    this.paintCtx.clearRect(0, 0, WALL_TEX_W, WALL_TEX_H);
+    this.acetateOversprayCtx.clearRect(0, 0, WALL_TEX_W, WALL_TEX_H);
     this.wetness.fill(0);
     for (let i = 0; i < MAX_ACTIVE_DRIPS; i++) {
       this.drips[i].active = false;
@@ -375,6 +474,12 @@ export class ChromaPainterEngine {
     this.activeDripCount = 0;
     this.totalDripsSpawned = 0;
     this.undoStack = [];
+    this.endStroke();
+    this.resetRoughnessBase();
+    this.recompositeWall();
+    if (this.activeStencil) {
+      this.rebuildAcetateTexture(false);
+    }
   }
 
   public getUndoCount(): number {
@@ -386,10 +491,7 @@ export class ChromaPainterEngine {
   }
 
   public pushUndoSnapshot(): void {
-    if (this.paintCanvas.width === 0 || this.paintCanvas.height === 0) return;
-    const snap = document.createElement('canvas');
-    snap.width = this.paintCanvas.width;
-    snap.height = this.paintCanvas.height;
+    const snap = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
     snap.getContext('2d')?.drawImage(this.paintCanvas, 0, 0);
     this.undoStack.push(snap);
     if (this.undoStack.length > MAX_UNDO_SNAPSHOTS) {
@@ -400,16 +502,15 @@ export class ChromaPainterEngine {
   public undo(): boolean {
     const snap = this.undoStack.pop();
     if (!snap) return false;
-    this.paintCtx.save();
-    this.paintCtx.setTransform(1, 0, 0, 1, 0, 0);
-    this.paintCtx.clearRect(0, 0, this.paintCanvas.width, this.paintCanvas.height);
-    this.paintCtx.drawImage(snap, 0, 0, this.paintCanvas.width, this.paintCanvas.height);
-    this.paintCtx.restore();
+    this.paintCtx.clearRect(0, 0, WALL_TEX_W, WALL_TEX_H);
+    this.paintCtx.drawImage(snap, 0, 0);
     this.wetness.fill(0);
     for (let i = 0; i < MAX_ACTIVE_DRIPS; i++) {
       this.drips[i].active = false;
     }
     this.activeDripCount = 0;
+    this.resetRoughnessBase();
+    this.recompositeWall();
     return true;
   }
 
@@ -509,19 +610,105 @@ export class ChromaPainterEngine {
     this.stencilClipPath = p;
   }
 
+  /**
+   * Builds the frosted acetate stencil sheet texture (transparent inside cutouts, frosted +
+   * overspray paint outside) mapped onto the 3D curling stencil mesh.
+   */
+  private rebuildAcetateTexture(peelReady: boolean): void {
+    const ctx = this.acetateCtx;
+    ctx.clearRect(0, 0, WALL_TEX_W, WALL_TEX_H);
+    if (!this.activeStencil || !this.stencilClipPath) {
+      this.acetateDirty = true;
+      return;
+    }
+
+    const { x: mx, y: my, w: mw, h: mh } = this.muralRect;
+    const pad = 34;
+
+    ctx.save();
+    // Clip to sheet minus cutouts
+    const sheet = new Path2D();
+    sheet.rect(mx - pad, my - pad, mw + pad * 2, mh + pad * 2);
+    sheet.addPath(this.stencilClipPath);
+    ctx.clip(sheet, 'evenodd');
+
+    // Translucent frosted mylar/acetate sheet
+    ctx.fillStyle =
+      this.surface.id === 'paper'
+        ? 'rgba(22, 26, 34, 0.44)'
+        : 'rgba(218, 228, 240, 0.24)';
+    ctx.fillRect(mx - pad, my - pad, mw + pad * 2, mh + pad * 2);
+
+    // Subtle matte acetate grid ticks
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    for (let gx = mx; gx <= mx + mw; gx += 96) {
+      ctx.beginPath();
+      ctx.moveTo(gx, my - pad);
+      ctx.lineTo(gx, my + mh + pad);
+      ctx.stroke();
+    }
+
+    // Real paint overspray accumulated on the acetate sheet
+    ctx.drawImage(this.acetateOversprayCanvas, 0, 0);
+    ctx.restore();
+
+    // Masking tape strips holding the 4 corners of the stencil sheet
+    ctx.fillStyle = peelReady ? 'rgba(56, 242, 184, 0.72)' : 'rgba(242, 228, 184, 0.56)';
+    ctx.fillRect(mx - pad - 12, my - pad - 8, 56, 22);
+    ctx.fillRect(mx + mw + pad - 44, my - pad - 8, 56, 22);
+    ctx.fillRect(mx - pad - 12, my + mh + pad - 14, 56, 22);
+    ctx.fillRect(mx + mw + pad - 44, my + mh + pad - 14, 56, 22);
+
+    // Crisp laser-cut cutout edges
+    ctx.strokeStyle = peelReady
+      ? 'rgba(56, 242, 184, 0.92)'
+      : 'rgba(255, 255, 255, 0.58)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke(this.stencilClipPath);
+
+    // Acetate sheet outer rim
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(mx - pad, my - pad, mw + pad * 2, mh + pad * 2);
+
+    this.acetateDirty = true;
+  }
+
   private sampleHeight(normX: number, normY: number): number {
-    const hx = clamp(Math.floor(normX * HEIGHTMAP_W), 0, HEIGHTMAP_W - 1);
-    const hy = clamp(Math.floor(normY * HEIGHTMAP_H), 0, HEIGHTMAP_H - 1);
-    return this.heightmap[hy * HEIGHTMAP_W + hx] / 255;
+    const hx = clamp(Math.floor(normX * PBR_AUX_W), 0, PBR_AUX_W - 1);
+    const hy = clamp(Math.floor(normY * PBR_AUX_H), 0, PBR_AUX_H - 1);
+    return this.heightmap[hy * PBR_AUX_W + hx] / 255;
+  }
+
+  private getBaseRoughnessByte(): number {
+    if (this.surface.id === 'steel') return 112;
+    if (this.surface.id === 'paper') return 244;
+    if (this.surface.id === 'brick') return 234;
+    return 222; // raw concrete
+  }
+
+  private resetRoughnessBase(): void {
+    const v = this.getBaseRoughnessByte();
+    this.roughnessCtx.fillStyle = `rgb(${v},${v},${v})`;
+    this.roughnessCtx.fillRect(0, 0, PBR_AUX_W, PBR_AUX_H);
+    this.roughnessDirty = true;
+  }
+
+  private recompositeWall(): void {
+    const ctx = this.compositeCtx;
+    ctx.drawImage(this.surfaceCanvas, 0, 0);
+    ctx.drawImage(this.paintCanvas, 0, 0);
+    this.albedoDirty = true;
   }
 
   /**
-   * Procedurally bakes one of the 4 physical wall textures + its Uint8Array relief heightmap.
+   * Procedurally bakes the high-res 3D PBR wall surface (albedo + bump/relief + base roughness).
    */
   private bakeSurface(spec: SurfaceSpec): void {
     const ctx = this.surfaceCtx;
-    const w = this.width;
-    const h = this.height;
+    const w = WALL_TEX_W;
+    const h = WALL_TEX_H;
     const rand = createMulberry32Signed(
       spec.id === 'concrete'
         ? 0x1094a1
@@ -535,78 +722,103 @@ export class ChromaPainterEngine {
     ctx.fillStyle = spec.baseHex;
     ctx.fillRect(0, 0, w, h);
 
-    // Populate heightmap
-    for (let y = 0; y < HEIGHTMAP_H; y++) {
-      const ny = y / HEIGHTMAP_H;
-      for (let x = 0; x < HEIGHTMAP_W; x++) {
-        const nx = x / HEIGHTMAP_W;
-        let val = 155 + rand() * 48;
+    // 1. Build PBR heightmap + Bump canvas
+    const bumpImg = this.bumpCtx.createImageData(PBR_AUX_W, PBR_AUX_H);
+    for (let y = 0; y < PBR_AUX_H; y++) {
+      const ny = y / PBR_AUX_H;
+      for (let x = 0; x < PBR_AUX_W; x++) {
+        const nx = x / PBR_AUX_W;
+        let val = 152 + rand() * 42;
 
         if (spec.id === 'brick') {
-          const row = Math.floor(ny * 18);
-          const rowFrac = (ny * 18) % 1;
+          const row = Math.floor(ny * 16);
+          const rowFrac = (ny * 16) % 1;
           const colShift = (row % 2) * 0.5;
-          const colFrac = (nx * 10 + colShift) % 1;
-          const isMortar = rowFrac < 0.13 || colFrac < 0.06;
-          val = isMortar ? 45 + rand() * 20 : 175 + rand() * 45;
+          const colFrac = (nx * 9 + colShift) % 1;
+          const isMortar = rowFrac < 0.14 || colFrac < 0.065;
+          val = isMortar ? 28 + rand() * 18 : 190 + rand() * 44;
         } else if (spec.id === 'concrete') {
-          const seamX = Math.abs(((nx * 4) % 1) - 0.5) > 0.492;
-          const seamY = Math.abs(((ny * 3) % 1) - 0.5) > 0.492;
-          if (seamX || seamY) val = 68;
+          const seamX = Math.abs(((nx * 4) % 1) - 0.5) > 0.493;
+          const seamY = Math.abs(((ny * 3) % 1) - 0.5) > 0.493;
+          // Broad troweled concrete undulations + micro-pitting
+          const wave = Math.sin(nx * 19 + ny * 7) * 16 + Math.cos(ny * 13 - nx * 9) * 12;
+          val = seamX || seamY ? 42 : 158 + wave + rand() * 34;
         } else if (spec.id === 'steel') {
-          val = 195 + Math.sin(nx * 45) * 14 + rand() * 14;
+          const panelSeam = Math.abs(((nx * 5) % 1) - 0.5) > 0.494;
+          val = panelSeam ? 35 : 188 + Math.sin(ny * 140) * 12 + rand() * 12;
         } else {
-          // Archival paper warm fiber grain
-          val = 180 + Math.sin(ny * 95 + nx * 12) * 18 + rand() * 28;
+          // Cold-press archival cotton rag fiber tooth
+          val = 178 + Math.sin(ny * 110 + nx * 16) * 16 + rand() * 32;
         }
 
-        this.heightmap[y * HEIGHTMAP_W + x] = clamp(Math.round(val), 10, 255);
+        const byte = clamp(Math.round(val), 8, 255);
+        this.heightmap[y * PBR_AUX_W + x] = byte;
+        const pIdx = (y * PBR_AUX_W + x) * 4;
+        bumpImg.data[pIdx] = byte;
+        bumpImg.data[pIdx + 1] = byte;
+        bumpImg.data[pIdx + 2] = byte;
+        bumpImg.data[pIdx + 3] = 255;
       }
     }
+    this.bumpCtx.putImageData(bumpImg, 0, 0);
+    this.bumpDirty = true;
 
-    // Visual surface rendering
+    // 2. Render rich Albedo detail
     if (spec.id === 'concrete') {
-      // Subtle ambient depth vignette
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.1, w * 0.5, h * 0.5, w * 0.72);
-      grad.addColorStop(0, 'rgba(255,255,255,0.035)');
-      grad.addColorStop(1, 'rgba(0,0,0,0.34)');
+      const grad = ctx.createRadialGradient(w * 0.5, h * 0.4, w * 0.06, w * 0.5, h * 0.5, w * 0.72);
+      grad.addColorStop(0, '#3a3e45');
+      grad.addColorStop(0.65, '#2b2e34');
+      grad.addColorStop(1, '#1d2025');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      // Architectural formwork panels + tie-holes
-      const cols = 4;
-      const rows = 3;
-      ctx.strokeStyle = 'rgba(0,0,0,0.34)';
-      ctx.lineWidth = 1.2;
-      for (let c = 1; c < cols; c++) {
-        const px = (w / cols) * c;
+      // Subtle cloudy concrete tone variation
+      for (let i = 0; i < 48; i++) {
+        const cx = ((rand() + 1) * 0.5) * w;
+        const cy = ((rand() + 1) * 0.5) * h;
+        const rad = 70 + Math.abs(rand()) * 170;
+        const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+        const light = rand() > 0;
+        g.addColorStop(0, light ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.08)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+      }
+
+      // Formwork architectural panels & recessed tie-holes
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = 2;
+      for (let c = 1; c < 4; c++) {
+        const px = (w / 4) * c;
         ctx.beginPath();
         ctx.moveTo(px, 0);
         ctx.lineTo(px, h);
         ctx.stroke();
       }
-      for (let r = 1; r < rows; r++) {
-        const py = (h / rows) * r;
+      for (let r = 1; r < 3; r++) {
+        const py = (h / 3) * r;
         ctx.beginPath();
         ctx.moveTo(0, py);
         ctx.lineTo(w, py);
         ctx.stroke();
       }
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      for (let c = 0; c < cols; c++) {
-        for (let r = 0; r < rows; r++) {
-          const px = (c + 0.2) * (w / cols);
-          const px2 = (c + 0.8) * (w / cols);
-          const py = (r + 0.5) * (h / rows);
+      ctx.fillStyle = 'rgba(0,0,0,0.52)';
+      for (let c = 0; c < 4; c++) {
+        for (let r = 0; r < 3; r++) {
+          const px1 = (c + 0.18) * (w / 4);
+          const px2 = (c + 0.82) * (w / 4);
+          const py = (r + 0.5) * (h / 3);
           ctx.beginPath();
-          ctx.arc(px, py, 3.2, 0, Math.PI * 2);
-          ctx.arc(px2, py, 3.2, 0, Math.PI * 2);
+          ctx.arc(px1, py, 5, 0, Math.PI * 2);
+          ctx.arc(px2, py, 5, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     } else if (spec.id === 'brick') {
-      const rows = 18;
-      const cols = 10;
+      ctx.fillStyle = '#1f1816';
+      ctx.fillRect(0, 0, w, h);
+      const rows = 16;
+      const cols = 9;
       const bh = h / rows;
       const bw = w / cols;
       for (let r = 0; r < rows; r++) {
@@ -614,31 +826,32 @@ export class ChromaPainterEngine {
         for (let c = -1; c <= cols; c++) {
           const bx = c * bw + offset;
           const by = r * bh;
-          const shade = rand() * 14;
-          ctx.fillStyle = `rgb(${Math.round(62 + shade)}, ${Math.round(39 + shade * 0.65)}, ${Math.round(34 + shade * 0.55)})`;
-          ctx.fillRect(bx + 2.5, by + 2.5, bw - 5, bh - 5);
+          const shade = rand() * 18;
+          ctx.fillStyle = `rgb(${Math.round(82 + shade)}, ${Math.round(48 + shade * 0.6)}, ${Math.round(40 + shade * 0.5)})`;
+          ctx.fillRect(bx + 4, by + 4, bw - 8, bh - 8);
+          ctx.fillStyle = 'rgba(255,255,255,0.04)';
+          ctx.fillRect(bx + 4, by + 4, bw - 8, 3);
         }
       }
     } else if (spec.id === 'steel') {
-      // Brushed dark subway steel plates
       const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, '#272f38');
-      grad.addColorStop(0.45, '#1d232a');
-      grad.addColorStop(1, '#14191f');
+      grad.addColorStop(0, '#343e4a');
+      grad.addColorStop(0.5, '#262e38');
+      grad.addColorStop(1, '#1a2028');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
       ctx.lineWidth = 1;
-      for (let i = 0; i < 160; i++) {
-        const y = (i / 160) * h;
+      for (let i = 0; i < 240; i++) {
+        const y = (i / 240) * h;
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(w, y);
         ctx.stroke();
       }
-      ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+      ctx.lineWidth = 2.4;
       for (let c = 1; c < 5; c++) {
         const x = (w / 5) * c;
         ctx.beginPath();
@@ -647,77 +860,91 @@ export class ChromaPainterEngine {
         ctx.stroke();
       }
     } else {
-      // Archival heavy cotton paper
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.08, w * 0.5, h * 0.5, w * 0.75);
-      grad.addColorStop(0, '#ece7dc');
-      grad.addColorStop(1, '#d8d0c0');
+      const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.08, w * 0.5, h * 0.5, w * 0.78);
+      grad.addColorStop(0, '#f2ede2');
+      grad.addColorStop(1, '#dcd3c2');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Fine surface speckle pass (baked once, zero per-frame cost)
-    const speckleCount = 2600;
-    for (let i = 0; i < speckleCount; i++) {
+    // Subtle micro-pitting speckle pass
+    for (let i = 0; i < 4500; i++) {
       const sx = ((rand() + 1) * 0.5) * w;
       const sy = ((rand() + 1) * 0.5) * h;
       const bright = rand() > 0;
       ctx.fillStyle =
         spec.id === 'paper'
           ? bright
-            ? 'rgba(255,255,255,0.18)'
-            : 'rgba(110,95,75,0.09)'
+            ? 'rgba(255,255,255,0.22)'
+            : 'rgba(110,92,70,0.09)'
           : bright
-            ? 'rgba(255,255,255,0.045)'
-            : 'rgba(0,0,0,0.12)';
-      ctx.fillRect(sx, sy, 1.5, 1.5);
+            ? 'rgba(255,255,255,0.05)'
+            : 'rgba(0,0,0,0.14)';
+      ctx.fillRect(sx, sy, 2, 2);
     }
+
+    this.resetRoughnessBase();
   }
 
   /**
-   * Emits Gaussian atomized spray paint particles onto the persistent paint layer
-   * (and acetate overspray sheet when a stencil is mounted), updates wetness & coverage.
+   * Deposits realistic continuous velvety aerosol paint with feathered Gaussian core,
+   * fine outer micro-mist overspray, live PBR wet specular roughness, and gravity drips.
    */
   public applySpray(params: SprayStrokeParams): number {
     if (params.flow <= 0.02) {
+      this.endStroke();
       return evaluateStencilCoverage(this.coverageGrid);
     }
 
-    const cx = params.normX * this.width;
-    const cy = params.normY * this.height;
+    this.ensureTintedStamps(params.pigment.hex);
 
-    // Distance 0 (close) -> tight dense core; Distance 1 (far) -> wide airy mist
-    const distScale = 0.68 + params.distance * 1.35;
-    const radiusX = params.nozzle.baseRadiusPx * distScale;
-    const radiusY = radiusX * params.nozzle.aspectRatio;
-    const cosA = Math.cos(params.nozzleAngleRad);
-    const sinA = Math.sin(params.nozzleAngleRad);
+    const endX = params.normX * WALL_TEX_W;
+    const endY = params.normY * WALL_TEX_H;
+    const startX = this.prevStrokeX ?? endX;
+    const startY = this.prevStrokeY ?? endY;
+    this.prevStrokeX = endX;
+    this.prevStrokeY = endY;
 
-    const { r, g, b } = params.pigment.rgb;
-    const count = Math.max(
-      4,
-      Math.round(params.nozzle.density * params.flow * (params.lowPressure ? 0.55 : 1.0))
+    const distScale = 0.72 + params.distance * 1.48;
+    // Scale nozzle radius cleanly into 1536×960 texture pixels
+    const radX = params.nozzle.baseRadiusPx * 1.38 * distScale;
+    const radY = radX * params.nozzle.aspectRatio;
+
+    const strokeLen = Math.hypot(endX - startX, endY - startY);
+    const stepPx = Math.max(3.5, Math.min(radX, radY) * 0.24);
+    const steps = clamp(Math.ceil(strokeLen / stepPx), 1, 24);
+
+    // Per-stamp opacity calibrated so overlapping continuous stamps build rich velvety acrylic
+    const baseOpacity = clamp(
+      (0.16 + params.nozzle.hardness * 0.24) *
+        params.flow *
+        (1.08 - params.distance * 0.52) /
+        Math.sqrt(steps * 0.65 + 0.35),
+      0.04,
+      0.52
     );
 
-    // Draw particles onto paintCanvas (clipped to stencil cutout or masking ruler)
-    const drawBurst = (targetCtx: CanvasRenderingContext2D, clipStencil: 'inside' | 'outside' | 'none') => {
+    const stampLayer = (
+      targetCtx: CanvasRenderingContext2D,
+      clipStencil: 'inside' | 'outside' | 'none'
+    ) => {
       targetCtx.save();
 
       if (clipStencil === 'inside' && this.stencilClipPath) {
         targetCtx.clip(this.stencilClipPath, 'evenodd');
       } else if (clipStencil === 'outside' && this.stencilClipPath) {
         const inv = new Path2D();
-        inv.rect(0, 0, this.width, this.height);
+        inv.rect(0, 0, WALL_TEX_W, WALL_TEX_H);
         inv.addPath(this.stencilClipPath);
         targetCtx.clip(inv, 'evenodd');
       }
 
       if (params.rulerActive && clipStencil !== 'outside') {
-        const rx = params.rulerAnchorX * this.width;
-        const ry = params.rulerAnchorY * this.height;
+        const rx = params.rulerAnchorX * WALL_TEX_W;
+        const ry = params.rulerAnchorY * WALL_TEX_H;
         const rCos = Math.cos(params.rulerAngleRad);
         const rSin = Math.sin(params.rulerAngleRad);
-        // Clip to the open half-plane above the straight-edge ruler
-        const big = Math.max(this.width, this.height) * 2;
+        const big = WALL_TEX_W * 2;
         const nx = -rSin;
         const ny = rCos;
         targetCtx.beginPath();
@@ -729,78 +956,108 @@ export class ChromaPainterEngine {
         targetCtx.clip();
       }
 
-      // Soft core mist pass for rich coverage when healthy pressure
-      if (!params.lowPressure) {
-        const coreAlpha =
-          (0.08 + params.nozzle.hardness * 0.16) * params.flow * (1 - params.distance * 0.55);
-        targetCtx.fillStyle = `rgba(${r},${g},${b},${coreAlpha.toFixed(3)})`;
-        targetCtx.beginPath();
-        targetCtx.ellipse(cx, cy, radiusX * 0.56, radiusY * 0.56, params.nozzleAngleRad, 0, Math.PI * 2);
-        targetCtx.fill();
-      }
+      for (let s = 0; s < steps; s++) {
+        const t = steps === 1 ? 1 : (s + 1) / steps;
+        const jitter = params.lowPressure ? radX * 0.35 : radX * 0.06;
+        const px = startX + (endX - startX) * t + (Math.random() - 0.5) * jitter;
+        const py = startY + (endY - startY) * t + (Math.random() - 0.5) * jitter;
 
-      // Atomized Gaussian spray dots modulated by wall relief heightmap
-      for (let i = 0; i < count; i++) {
-        // Fast approximate Gaussian (sum of 3 uniforms)
-        const gx = (Math.random() + Math.random() + Math.random() - 1.5) * 0.72;
-        const gy = (Math.random() + Math.random() + Math.random() - 1.5) * 0.72;
+        const hVal = this.sampleHeight(px / WALL_TEX_W, py / WALL_TEX_H);
+        const toothMod = 1 - this.surface.grainStrength * (1 - hVal) * 0.65;
 
-        const lx = gx * radiusX;
-        const ly = gy * radiusY;
-        const px = cx + lx * cosA - ly * sinA;
-        const py = cy + lx * sinA + ly * cosA;
+        targetCtx.save();
+        targetCtx.translate(px, py);
+        targetCtx.rotate(params.nozzleAngleRad + (Math.random() - 0.5) * 0.12);
 
-        const radialDist = Math.hypot(gx, gy);
-        const hVal = this.sampleHeight(px / this.width, py / this.height);
-        const tooth = 1 - this.surface.grainStrength * (1 - hVal);
+        if (params.lowPressure) {
+          // Low-PSI uneven dry sputter!
+          targetCtx.globalAlpha = clamp(baseOpacity * 1.15 * toothMod, 0.08, 0.65);
+          targetCtx.drawImage(
+            this.tintedMist,
+            -radX * 0.95,
+            -radY * 0.95,
+            radX * 1.9,
+            radY * 1.9
+          );
+        } else {
+          // 1. Silky Gaussian airbrush acrylic body
+          targetCtx.globalAlpha = clamp(baseOpacity * toothMod, 0.04, 0.55);
+          targetCtx.drawImage(this.tintedAirbrush, -radX, -radY, radX * 2, radY * 2);
 
-        // Low PSI produces coarse dry sputter droplets
-        const dotR = params.lowPressure
-          ? 1.4 + Math.random() * 3.4
-          : Math.max(0.7, (1.2 + (1 - radialDist) * 2.1) * (0.7 + params.distance * 0.5));
+          // 2. Fine feathered outer mist overspray
+          targetCtx.globalAlpha = clamp(
+            baseOpacity * (0.28 + params.distance * 0.35) * toothMod,
+            0.02,
+            0.32
+          );
+          targetCtx.drawImage(
+            this.tintedMist,
+            -radX * 1.38,
+            -radY * 1.38,
+            radX * 2.76,
+            radY * 2.76
+          );
+        }
 
-        const alpha = clamp(
-          (1 - radialDist * 0.58) *
-            (0.24 + params.nozzle.hardness * 0.42) *
-            params.flow *
-            tooth *
-            (1 - params.distance * 0.42),
-          0.03,
-          0.85
-        );
-
-        targetCtx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-        targetCtx.beginPath();
-        targetCtx.arc(px, py, dotR, 0, Math.PI * 2);
-        targetCtx.fill();
+        targetCtx.restore();
       }
 
       targetCtx.restore();
     };
 
     if (this.activeStencil) {
-      drawBurst(this.paintCtx, 'inside');
-      drawBurst(this.acetateCtx, 'outside');
+      stampLayer(this.paintCtx, 'inside');
+      stampLayer(this.acetateOversprayCtx, 'outside');
+      this.rebuildAcetateTexture(
+        evaluateStencilCoverage(this.coverageGrid) >= 85
+      );
 
-      // Stamp coverage grid inside mural frame
-      const mNormX = (cx - this.muralRect.x) / Math.max(1, this.muralRect.w);
-      const mNormY = (cy - this.muralRect.y) / Math.max(1, this.muralRect.h);
-      const mRadX = (radiusX * 0.72) / Math.max(1, this.muralRect.w);
-      const mRadY = (Math.max(radiusY, radiusX * 0.45) * 0.72) / Math.max(1, this.muralRect.h);
-      stampStencilCoverage(this.coverageGrid, mNormX, mNormY, mRadX, mRadY);
+      // Update stencil coverage grid across the stroke
+      for (let s = 0; s < steps; s++) {
+        const t = steps === 1 ? 1 : (s + 1) / steps;
+        const px = startX + (endX - startX) * t;
+        const py = startY + (endY - startY) * t;
+        const mNormX = (px - this.muralRect.x) / Math.max(1, this.muralRect.w);
+        const mNormY = (py - this.muralRect.y) / Math.max(1, this.muralRect.h);
+        const mRadX = (radX * 0.68) / Math.max(1, this.muralRect.w);
+        const mRadY = (Math.max(radY, radX * 0.45) * 0.68) / Math.max(1, this.muralRect.h);
+        stampStencilCoverage(this.coverageGrid, mNormX, mNormY, mRadX, mRadY);
+      }
     } else {
-      drawBurst(this.paintCtx, 'none');
+      stampLayer(this.paintCtx, 'none');
     }
 
-    // Accumulate surface wetness -> spawn gravity drips if oversprayed closely!
+    // Stamp live glossy WETNESS into the PBR roughnessMap (darker = lower roughness = specular sheen!)
+    const rScaleX = PBR_AUX_W / WALL_TEX_W;
+    const rScaleY = PBR_AUX_H / WALL_TEX_H;
+    const rx = endX * rScaleX;
+    const ry = endY * rScaleY;
+    const rRadX = Math.max(4, radX * rScaleX * 0.82);
+    const rRadY = Math.max(3, radY * rScaleY * 0.82);
+    const wetStrength = clamp(
+      (0.18 + (1 - params.distance) * 0.48) * params.flow,
+      0.08,
+      0.62
+    );
+
+    const rg = this.roughnessCtx.createRadialGradient(rx, ry, 1, rx, ry, Math.max(rRadX, rRadY));
+    rg.addColorStop(0, `rgba(22, 22, 22, ${wetStrength.toFixed(3)})`);
+    rg.addColorStop(1, 'rgba(22, 22, 22, 0)');
+    this.roughnessCtx.fillStyle = rg;
+    this.roughnessCtx.beginPath();
+    this.roughnessCtx.ellipse(rx, ry, rRadX, rRadY, params.nozzleAngleRad, 0, Math.PI * 2);
+    this.roughnessCtx.fill();
+    this.roughnessDirty = true;
+
+    // Accumulate surface wetness grid -> spawn realistic 3D glossy gravity drips!
     const closeFactor = Math.pow(1 - clamp(params.distance, 0, 1), 1.65);
     const wetAdd =
       params.flow *
       params.nozzle.dripFactor *
-      (0.22 + closeFactor * 1.45) *
+      (0.22 + closeFactor * 1.48) *
       (1.35 - this.surface.absorbency) *
       params.dt *
-      4.4;
+      4.5;
 
     if (wetAdd > 0.002) {
       const wx = clamp(Math.floor(params.normX * WET_W), 0, WET_W - 1);
@@ -809,18 +1066,19 @@ export class ChromaPainterEngine {
       this.wetness[idx] = Math.min(1.6, this.wetness[idx] + wetAdd);
 
       if (this.wetness[idx] >= 1.0 && this.activeDripCount < MAX_ACTIVE_DRIPS) {
-        this.wetness[idx] = 0.45;
+        this.wetness[idx] = 0.42;
         this.spawnDrip(
-          cx + (Math.random() - 0.5) * radiusX * 0.5,
-          cy + (Math.random() - 0.5) * radiusY * 0.35,
-          clamp(1.6 + params.flow * 1.9, 1.5, 3.8),
-          r,
-          g,
-          b
+          endX + (Math.random() - 0.5) * radX * 0.45,
+          endY + (Math.random() - 0.5) * radY * 0.35,
+          clamp(2.2 + params.flow * 2.4, 2.0, 4.8),
+          params.pigment.rgb.r,
+          params.pigment.rgb.g,
+          params.pigment.rgb.b
         );
       }
     }
 
+    this.recompositeWall();
     return evaluateStencilCoverage(this.coverageGrid);
   }
 
@@ -839,9 +1097,9 @@ export class ChromaPainterEngine {
         d.x = x;
         d.y = y;
         d.vx = 0;
-        d.vy = 18 + Math.random() * 24;
+        d.vy = 24 + Math.random() * 28;
         d.radius = radius;
-        d.volume = 0.55 + Math.random() * 0.45;
+        d.volume = 0.58 + Math.random() * 0.42;
         d.r = r;
         d.g = g;
         d.b = b;
@@ -853,13 +1111,12 @@ export class ChromaPainterEngine {
   }
 
   /**
-   * Advances wetness drying and active gravity drips, baking dried matte paint trails
-   * directly into `paintCanvas`.
+   * Advances wetness drying (roughness returning from wet gloss -> matte acrylic)
+   * and steps live gravity drips into BOTH albedo and glossy PBR roughness/bump maps!
    */
   public stepDrips(dt: number): void {
     const safeDt = clamp(dt, 0.001, 0.05);
 
-    // Passive evaporation across wetness grid
     const evap = (0.14 + this.surface.absorbency * 0.34) * safeDt;
     for (let i = 0; i < this.wetness.length; i++) {
       if (this.wetness[i] > 0) {
@@ -867,16 +1124,29 @@ export class ChromaPainterEngine {
       }
     }
 
+    // Smooth wet-to-matte PBR drying pass (~8Hz to stay ultra lightweight)
+    this.roughnessDryAccum += safeDt;
+    if (this.roughnessDryAccum >= 0.14) {
+      this.roughnessDryAccum = 0;
+      const matte = clamp(this.getBaseRoughnessByte() - 18, 120, 215);
+      this.roughnessCtx.fillStyle = `rgba(${matte},${matte},${matte},0.055)`;
+      this.roughnessCtx.fillRect(0, 0, PBR_AUX_W, PBR_AUX_H);
+      this.roughnessDirty = true;
+    }
+
     if (this.activeDripCount === 0) return;
 
     const pCtx = this.paintCtx;
+    const rScaleX = PBR_AUX_W / WALL_TEX_W;
+    const rScaleY = PBR_AUX_H / WALL_TEX_H;
+
     pCtx.save();
     if (this.activeStencil && this.stencilClipPath) {
       pCtx.clip(this.stencilClipPath, 'evenodd');
     }
 
     let stillActive = 0;
-    const dryRate = (0.18 + this.surface.absorbency * 0.42) * safeDt;
+    const dryRate = (0.16 + this.surface.absorbency * 0.38) * safeDt;
 
     for (let i = 0; i < MAX_ACTIVE_DRIPS; i++) {
       const d = this.drips[i];
@@ -885,29 +1155,56 @@ export class ChromaPainterEngine {
       const prevX = d.x;
       const prevY = d.y;
 
-      // Sample surface heightmap gradient so drips deflect slightly around cracks/mortar
-      const nx = clamp(d.x / this.width, 0.01, 0.99);
-      const ny = clamp(d.y / this.height, 0.01, 0.99);
-      const hL = this.sampleHeight(nx - 1 / HEIGHTMAP_W, ny);
-      const hR = this.sampleHeight(nx + 1 / HEIGHTMAP_W, ny);
-      const slopeX = (hL - hR) * 65;
+      const nx = clamp(d.x / WALL_TEX_W, 0.01, 0.99);
+      const ny = clamp(d.y / WALL_TEX_H, 0.01, 0.99);
+      const hL = this.sampleHeight(nx - 1 / PBR_AUX_W, ny);
+      const hR = this.sampleHeight(nx + 1 / PBR_AUX_W, ny);
+      const slopeX = (hL - hR) * 82;
 
-      d.vx = (d.vx + slopeX * safeDt) * Math.exp(-safeDt * 6);
-      d.vy = clamp(d.vy + 46 * d.volume * safeDt, 8, 95);
+      d.vx = (d.vx + slopeX * safeDt) * Math.exp(-safeDt * 5.5);
+      d.vy = clamp(d.vy + 58 * d.volume * safeDt, 10, 125);
       d.x += d.vx * safeDt;
       d.y += d.vy * safeDt;
       d.volume -= dryRate;
 
-      const curRadius = Math.max(0.75, d.radius * (0.45 + d.volume * 0.55));
-      pCtx.strokeStyle = `rgba(${d.r},${d.g},${d.b},0.88)`;
-      pCtx.lineWidth = curRadius * 1.9;
+      const curRadius = Math.max(0.9, d.radius * (0.42 + d.volume * 0.58));
+
+      // Subtle dark meniscus edge shadow + creamy drip body
+      pCtx.strokeStyle = 'rgba(0, 0, 0, 0.14)';
+      pCtx.lineWidth = curRadius * 2.25;
       pCtx.lineCap = 'round';
+      pCtx.beginPath();
+      pCtx.moveTo(prevX + 1.2, prevY + 1);
+      pCtx.lineTo(d.x + 1.2, d.y + 1);
+      pCtx.stroke();
+
+      pCtx.strokeStyle = `rgba(${d.r},${d.g},${d.b},0.94)`;
+      pCtx.lineWidth = curRadius * 1.85;
       pCtx.beginPath();
       pCtx.moveTo(prevX, prevY);
       pCtx.lineTo(d.x, d.y);
       pCtx.stroke();
 
-      if (d.volume <= 0.03 || d.y >= this.height + 6) {
+      // Glossy specular ridge in PBR roughness & bump maps!
+      this.roughnessCtx.strokeStyle = 'rgb(18, 18, 18)';
+      this.roughnessCtx.lineWidth = Math.max(1.2, curRadius * rScaleX * 2.0);
+      this.roughnessCtx.lineCap = 'round';
+      this.roughnessCtx.beginPath();
+      this.roughnessCtx.moveTo(prevX * rScaleX, prevY * rScaleY);
+      this.roughnessCtx.lineTo(d.x * rScaleX, d.y * rScaleY);
+      this.roughnessCtx.stroke();
+      this.roughnessDirty = true;
+
+      this.bumpCtx.strokeStyle = 'rgba(242, 242, 242, 0.35)';
+      this.bumpCtx.lineWidth = Math.max(1.2, curRadius * rScaleX * 1.8);
+      this.bumpCtx.lineCap = 'round';
+      this.bumpCtx.beginPath();
+      this.bumpCtx.moveTo(prevX * rScaleX, prevY * rScaleY);
+      this.bumpCtx.lineTo(d.x * rScaleX, d.y * rScaleY);
+      this.bumpCtx.stroke();
+      this.bumpDirty = true;
+
+      if (d.volume <= 0.03 || d.y >= WALL_TEX_H + 8) {
         d.active = false;
       } else {
         stillActive++;
@@ -916,231 +1213,20 @@ export class ChromaPainterEngine {
 
     pCtx.restore();
     this.activeDripCount = stillActive;
+    this.recompositeWall();
   }
 
-  /**
-   * Composites all layers cleanly onto the main 60fps canvas:
-   * Surface -> Paint -> Wet Drip Specular Highlights -> Acetate Stencil (with live Peel Curl) -> Ruler & Reticle.
-   */
-  public render(options: {
-    reticleNormX: number;
-    reticleNormY: number;
-    distance: number;
-    nozzle: NozzleSpec;
-    nozzleAngleRad: number;
-    pigment: PigmentSpec;
-    psi: number;
-    peelReady: boolean;
-    peelProgress: number; // 0..1
-    rulerActive: boolean;
-    rulerAnchorX: number;
-    rulerAnchorY: number;
-    rulerAngleRad: number;
-    timeSec: number;
-  }): void {
-    const ctx = this.mainCtx;
-    const w = this.width;
-    const h = this.height;
-
-    // 1. Baked surface layer
-    ctx.drawImage(this.surfaceCanvas, 0, 0, w, h);
-
-    // 2. Persistent painted mural layer
-    ctx.drawImage(this.paintCanvas, 0, 0, w, h);
-
-    // 3. Glossy specular droplet highlights on active wet drips
-    if (this.activeDripCount > 0) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-      for (let i = 0; i < MAX_ACTIVE_DRIPS; i++) {
-        const d = this.drips[i];
-        if (!d.active) continue;
-        const r = Math.max(0.8, d.radius * (0.45 + d.volume * 0.55));
-        ctx.beginPath();
-        ctx.arc(d.x - r * 0.25, d.y - r * 0.2, r * 0.42, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // 4. Translucent Acetate Stencil Sheet with Real-Time Horizontal Peel Curl!
-    if (this.activeStencil && this.stencilClipPath) {
-      const peel = clamp(options.peelProgress, 0, 1);
-      const { x: mx, y: my, w: mw, h: mh } = this.muralRect;
-      const peelX = mx + mw * peel;
-
-      ctx.save();
-      // Clip acetate sheet to the remaining unpeeled region [peelX .. w]
-      ctx.beginPath();
-      ctx.rect(peelX, 0, Math.max(0, w - peelX), h);
-      ctx.clip();
-
-      // Frosted translucent acetate sheet everywhere OUTSIDE the cutout
-      ctx.save();
-      const inv = new Path2D();
-      inv.rect(mx - 24, my - 24, mw + 48, mh + 48);
-      inv.addPath(this.stencilClipPath);
-      ctx.clip(inv, 'evenodd');
-
-      ctx.fillStyle =
-        this.surface.id === 'paper'
-          ? 'rgba(20, 22, 28, 0.32)'
-          : 'rgba(218, 226, 236, 0.19)';
-      ctx.fillRect(mx - 24, my - 24, mw + 48, mh + 48);
-      ctx.restore();
-
-      // Paint overspray accumulated on the acetate sheet peels away with it!
-      ctx.drawImage(this.acetateCanvas, 0, 0, w, h);
-
-      // Crisp cutout edge registration line
-      ctx.strokeStyle = options.peelReady
-        ? 'rgba(56, 242, 184, 0.72)'
-        : 'rgba(255, 255, 255, 0.45)';
-      ctx.lineWidth = 1.1;
-      ctx.stroke(this.stencilClipPath);
-
-      // Outer acetate tape border
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(mx - 24, my - 24, mw + 48, mh + 48);
-
-      ctx.restore();
-
-      // Animated peeled-back curl fold shadow & highlight strip along `peelX`
-      if (peel > 0.01 && peel < 0.99) {
-        const foldW = Math.min(54, 18 + peel * 40);
-        const foldGrad = ctx.createLinearGradient(peelX, 0, peelX + foldW, 0);
-        foldGrad.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
-        foldGrad.addColorStop(0.28, 'rgba(255, 255, 255, 0.34)');
-        foldGrad.addColorStop(0.75, 'rgba(210, 222, 235, 0.14)');
-        foldGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = foldGrad;
-        ctx.fillRect(peelX, my - 24, foldW, mh + 48);
-      }
-
-      // Lifted corner tape cue when coverage >= 85%
-      if (options.peelReady && peel < 0.05) {
-        const pulse = 0.65 + 0.35 * Math.sin(options.timeSec * 6);
-        const cornerSize = 30;
-        const cx0 = mx - 24;
-        const cy0 = my - 24;
-        ctx.fillStyle = `rgba(255, 90, 31, ${(0.72 * pulse).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.moveTo(cx0, cy0);
-        ctx.lineTo(cx0 + cornerSize, cy0);
-        ctx.lineTo(cx0, cy0 + cornerSize);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(cx0 + cornerSize, cy0);
-        ctx.lineTo(cx0, cy0 + cornerSize);
-        ctx.stroke();
-      }
-    }
-
-    // 5. Virtual Straight-Edge Masking Ruler (FREEWALL, L2 + □)
-    if (options.rulerActive) {
-      const rx = options.rulerAnchorX * w;
-      const ry = options.rulerAnchorY * h;
-      const cos = Math.cos(options.rulerAngleRad);
-      const sin = Math.sin(options.rulerAngleRad);
-      const nx = -sin;
-      const ny = cos;
-      const len = Math.max(w, h);
-      const tapeH = 26;
-
-      ctx.save();
-      ctx.fillStyle = 'rgba(242, 230, 194, 0.24)';
-      ctx.beginPath();
-      ctx.moveTo(rx - cos * len, ry - sin * len);
-      ctx.lineTo(rx + cos * len, ry + sin * len);
-      ctx.lineTo(rx + cos * len + nx * tapeH, ry + sin * len + ny * tapeH);
-      ctx.lineTo(rx - cos * len + nx * tapeH, ry - sin * len + ny * tapeH);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.strokeStyle = '#ff5a1f';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      ctx.moveTo(rx - cos * len, ry - sin * len);
-      ctx.lineTo(rx + cos * len, ry + sin * len);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-    }
-
-    // 6. Dynamic Nozzle Spray Cone Reticle (radius, chisel angle & wetness warning)
-    const rx = options.reticleNormX * w;
-    const ry = options.reticleNormY * h;
-    const distScale = 0.68 + options.distance * 1.35;
-    const radX = options.nozzle.baseRadiusPx * distScale;
-    const radY = radX * options.nozzle.aspectRatio;
-
-    const wx = clamp(Math.floor(options.reticleNormX * WET_W), 0, WET_W - 1);
-    const wy = clamp(Math.floor(options.reticleNormY * WET_H), 0, WET_H - 1);
-    const localWet = this.wetness[wy * WET_W + wx];
-
-    ctx.save();
-    ctx.translate(rx, ry);
-    ctx.rotate(options.nozzleAngleRad);
-
-    // Outer spray cone contour
-    ctx.strokeStyle =
-      options.psi < 20
-        ? 'rgba(255, 68, 56, 0.85)'
-        : localWet > 0.7
-          ? 'rgba(250, 204, 21, 0.9)'
-          : this.surface.id === 'paper'
-            ? 'rgba(20, 22, 28, 0.65)'
-            : 'rgba(255, 255, 255, 0.62)';
-    ctx.lineWidth = 1.15;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, radX, radY, 0, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Inner precision crosshair + loaded pigment center dot
-    ctx.strokeStyle =
-      this.surface.id === 'paper' ? 'rgba(20,22,28,0.45)' : 'rgba(255,255,255,0.45)';
-    ctx.lineWidth = 0.85;
-    ctx.beginPath();
-    ctx.moveTo(-6, 0);
-    ctx.lineTo(6, 0);
-    ctx.moveTo(0, -6);
-    ctx.lineTo(0, 6);
-    ctx.stroke();
-
-    ctx.fillStyle = options.pigment.hex;
-    ctx.beginPath();
-    ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.restore();
-  }
-
-  /**
-   * Composites wall + artwork + subtle CHROMA // 94 editorial print stamp into a PNG data URL.
-   */
   public exportPngDataUrl(): string {
-    const out = document.createElement('canvas');
-    out.width = this.paintCanvas.width;
-    out.height = this.paintCanvas.height;
+    const out = this.makeCanvas(WALL_TEX_W, WALL_TEX_H);
     const ctx = out.getContext('2d');
     if (!ctx) return '';
-    ctx.drawImage(this.surfaceCanvas, 0, 0);
-    ctx.drawImage(this.paintCanvas, 0, 0);
+    ctx.drawImage(this.compositeCanvas, 0, 0);
 
-    // Subtle editorial corner print mark
     ctx.fillStyle =
-      this.surface.id === 'paper' ? 'rgba(20,22,28,0.55)' : 'rgba(255,255,255,0.45)';
-    ctx.font = `600 ${Math.round(11 * this.dpr)}px "JetBrains Mono", monospace`;
+      this.surface.id === 'paper' ? 'rgba(20,22,28,0.55)' : 'rgba(255,255,255,0.48)';
+    ctx.font = '600 14px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(
-      'CHROMA // 94 · DUALSENSE SANDBOX',
-      out.width - 18 * this.dpr,
-      out.height - 16 * this.dpr
-    );
+    ctx.fillText('CHROMA // 94 · DUALSENSE SANDBOX', WALL_TEX_W - 24, WALL_TEX_H - 22);
     return out.toDataURL('image/png');
   }
 }
