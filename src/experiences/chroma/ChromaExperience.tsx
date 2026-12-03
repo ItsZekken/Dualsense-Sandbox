@@ -43,6 +43,7 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
   const [gripReady, setGripReady] = useState<boolean>(autoStart);
   const [verticalProgress, setVerticalProgress] = useState<number>(0);
   const [completedReport, setCompletedReport] = useState<ContractReport | null>(null);
+  const [showcaseUiHidden, setShowcaseUiHidden] = useState<boolean>(false);
 
   const initialContract = getContractByIndex(0);
   const initialLayer = initialContract.layers[0];
@@ -86,6 +87,7 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
     peelProgress: 0,
     peelVelocity: 0,
     peelSnapImpulse: 0,
+    autoPeeling: false,
     rulerActive: false,
     rulerAnchorX: 0.5,
     rulerAnchorY: 0.5,
@@ -110,8 +112,10 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
       sim.peelReady = false;
       sim.peelProgress = 0;
       sim.peelVelocity = 0;
+      sim.autoPeeling = false;
       sim.reportOpen = false;
       setCompletedReport(null);
+      setShowcaseUiHidden(false);
 
       if (resetWall) {
         sim.surfaceId = contract.recommendedSurface;
@@ -180,6 +184,27 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
     loadContractLayer(sim.contractIndex + 1, 0, true);
     audioRef.current?.triggerCapClick();
   }, [loadContractLayer]);
+
+  const handlePeelStencil = useCallback(() => {
+    const sim = simRef.current;
+    if (sim.mode === 'contracts' && sim.peelReady && !sim.autoPeeling) {
+      sim.autoPeeling = true;
+      audioRef.current?.init();
+    }
+  }, []);
+
+  const handleTouchUpFreewall = useCallback(() => {
+    const sim = simRef.current;
+    sim.mode = 'freewall';
+    sim.reportOpen = false;
+    sim.peelReady = false;
+    sim.peelProgress = 0;
+    sim.autoPeeling = false;
+    setCompletedReport(null);
+    setShowcaseUiHidden(false);
+    painterRef.current?.setStencilLayer(null);
+    audioRef.current?.triggerCapClick();
+  }, []);
 
   const handleToggleGrip = useCallback(() => {
     const sim = simRef.current;
@@ -383,10 +408,13 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         return;
       }
 
-      // --- Phase B: Contract Completion Card ---
+      // --- Phase B: Finished Mural Gallery Showcase ---
       if (sim.reportOpen) {
         if (frame.confirm) {
           handleNextContract();
+        }
+        if (frame.toggleShowcaseUi) {
+          setShowcaseUiHidden((prev) => !prev);
         }
         const pigment = getPigmentById(sim.pigmentId);
         const nozzle = getNozzleById(sim.nozzleId);
@@ -411,7 +439,8 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
           rulerAnchorX: 0.5,
           rulerAnchorY: 0.5,
           rulerAngleRad: 0,
-          isCalibrating: true,
+          isCalibrating: false,
+          showcaseMode: true,
           timeSec,
           dt,
         });
@@ -522,8 +551,17 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         audio.triggerBallClink(impact.end, impact.intensity);
       }
 
+      // Intentional Stencil Peel: either press [Enter / ✕] / click button for smooth 3D roll,
+      // OR slide finger rightward on DualSense Touchpad. Never hijacks spraying!
+      if (sim.mode === 'contracts' && sim.peelReady && frame.confirm && !sim.autoPeeling) {
+        sim.autoPeeling = true;
+      }
+
+      const peelingNow =
+        sim.mode === 'contracts' && sim.peelReady && (sim.autoPeeling || frame.peelActive);
+
       // Push Undo snapshot at start of each new Freewall stroke
-      const sprayingNow = effectiveFlow > 0.02 && !frame.peelActive;
+      const sprayingNow = effectiveFlow > 0.02 && !peelingNow;
       if (sprayingNow && !sim.wasSprayingStroke && sim.mode === 'freewall') {
         painter.pushUndoSnapshot();
       }
@@ -560,18 +598,31 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         }
       }
 
-      // Handle Touchpad / Drag Stencil Peel Ritual
+      // Handle Intentional 3D Stencil Peel Ritual (Smooth Auto-Peel OR DualSense Touchpad Swipe)
       sim.peelSnapImpulse = Math.max(0, sim.peelSnapImpulse - dt * 11);
-      if (sim.mode === 'contracts' && sim.peelReady && frame.peelActive) {
+      if (sim.mode === 'contracts' && sim.peelReady && sim.autoPeeling) {
+        sim.peelProgress = Math.min(1, sim.peelProgress + dt * 1.65);
+        sim.peelVelocity = 0.72;
+        if (sim.peelProgress >= 0.96) {
+          sim.autoPeeling = false;
+          completeLayerPeel();
+        }
+      } else if (sim.mode === 'contracts' && sim.peelReady && frame.peelActive) {
         const nextPeel = Math.max(sim.peelProgress, frame.peelX);
         const delta = Math.max(0, nextPeel - sim.peelProgress, Math.abs(frame.peelDeltaX));
         sim.peelProgress = nextPeel;
         sim.peelVelocity = clamp(delta * 18, 0, 1);
 
-        if (sim.peelProgress >= 0.92) {
+        if (sim.peelProgress >= 0.9) {
           completeLayerPeel();
         }
       } else {
+        // If user released touchpad past halfway, finish rolling smoothly; otherwise settle cleanly
+        if (sim.peelProgress >= 0.58 && sim.peelReady) {
+          sim.autoPeeling = true;
+        } else if (sim.peelProgress > 0) {
+          sim.peelProgress = Math.max(0, sim.peelProgress - dt * 2.8);
+        }
         sim.peelVelocity = Math.max(0, sim.peelVelocity - dt * 8);
       }
 
@@ -678,7 +729,9 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         ref={canvasRef}
         data-testid="chroma-canvas"
         aria-label="CHROMA 94 Aerosol Mural Canvas"
-        className="block w-full h-full cursor-none touch-none"
+        className={`block w-full h-full touch-none ${
+          !gripReady || completedReport ? 'cursor-default' : 'cursor-none'
+        }`}
       />
 
       {!gripReady && (
@@ -690,7 +743,7 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
         />
       )}
 
-      {gripReady && (
+      {gripReady && !completedReport && (
         <ChromaHud
           hud={hud}
           onSelectMode={handleSelectMode}
@@ -698,6 +751,7 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
           onSelectPigment={handleSelectPigment}
           onSelectSurface={handleSelectSurface}
           onNextContract={handleNextContract}
+          onPeelStencil={handlePeelStencil}
           onToggleGrip={handleToggleGrip}
           onRecenter={handleRecenter}
           onUndo={handleUndo}
@@ -710,9 +764,11 @@ export default function ChromaExperience({ autoStart = false }: ExperienceProps)
       {completedReport && (
         <ContractCompleteCard
           report={completedReport}
+          hidden={showcaseUiHidden}
+          onToggleHidden={() => setShowcaseUiHidden((prev) => !prev)}
           onSavePng={handleExportPng}
           onNextContract={handleNextContract}
-          onOpenFreewall={() => handleSelectMode('freewall')}
+          onTouchUpFreewall={handleTouchUpFreewall}
         />
       )}
     </main>

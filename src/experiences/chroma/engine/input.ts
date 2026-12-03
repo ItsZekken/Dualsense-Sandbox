@@ -38,6 +38,7 @@ export interface ChromaFrameInput {
   cycleSurfaceOrContract: boolean;
   confirm: boolean;
   toggleMute: boolean;
+  toggleShowcaseUi: boolean;
   verticalHoldSec: number;
 }
 
@@ -62,6 +63,8 @@ export class ChromaInputAdapter {
 
   private prevTouchActive = false;
   private prevTouchX = 0.5;
+  private touchPeelStartX = 0;
+  private touchPeelEngaged = false;
   private touchSlideAccum = 0;
 
   // Previous button states for edge detection (snapshotted on attach to prevent double-fires)
@@ -232,8 +235,9 @@ export class ChromaInputAdapter {
     }
 
     // Smooth mouse/keyboard valve & distance ramps
+    // Left click ALWAYS sprays — never hijacked when peelReady becomes true!
     this.mouseShakeEnergy = Math.max(0, this.mouseShakeEnergy - dt * 2.4);
-    const kbSprayHeld = this.mouseLeftDown && !peelReady;
+    const kbSprayHeld = this.mouseLeftDown;
     this.kbValve = kbSprayHeld
       ? Math.min(1, this.kbValve + dt * 6.5)
       : Math.max(0, this.kbValve - dt * 8.5);
@@ -292,11 +296,22 @@ export class ChromaInputAdapter {
     let colorSlideDelta = 0;
 
     if (hid && hid.touchActive) {
+      if (!this.prevTouchActive) {
+        this.touchPeelStartX = hid.touchX;
+        this.touchPeelEngaged = false;
+      }
       const dx = this.prevTouchActive ? hid.touchX - this.prevTouchX : 0;
       if (peelReady) {
-        peelActive = true;
-        peelX = hid.touchX;
-        peelDeltaX = dx;
+        // Require intentional rightward swipe on Touchpad so an accidental edge touch never rips the stencil
+        const swipeDist = hid.touchX - this.touchPeelStartX;
+        if (!this.touchPeelEngaged && swipeDist > 0.08) {
+          this.touchPeelEngaged = true;
+        }
+        if (this.touchPeelEngaged) {
+          peelActive = true;
+          peelX = clamp((hid.touchX - this.touchPeelStartX) / Math.max(0.28, 0.92 - this.touchPeelStartX), 0, 1);
+          peelDeltaX = Math.max(0, dx);
+        }
       } else {
         this.touchSlideAccum += dx;
         if (Math.abs(this.touchSlideAccum) >= 0.18) {
@@ -308,13 +323,8 @@ export class ChromaInputAdapter {
       this.prevTouchActive = true;
     } else {
       this.prevTouchActive = false;
+      this.touchPeelEngaged = false;
       this.touchSlideAccum = 0;
-      // Mouse drag fallback for stencil peel ritual!
-      if (peelReady && this.mouseLeftDown) {
-        peelActive = true;
-        peelX = clamp((this.pointerNormX - 0.14) / 0.72, 0, 1);
-        peelDeltaX = clamp(this.mouseShakeEnergy * 0.04, 0.005, 0.08);
-      }
     }
 
     const recenter = r1Edge || touchClickEdge || kb.wasJustPressed('KeyR');
@@ -354,6 +364,7 @@ export class ChromaInputAdapter {
     const cycleSurfaceOrContract = l1Edge || kb.wasJustPressed('KeyC');
     const confirm = crossEdge || kb.wasJustPressed('Enter');
     const toggleMute = muteEdge || kb.wasJustPressed('KeyM');
+    const toggleShowcaseUi = circleEdge || kb.wasJustPressed('KeyH');
 
     const manualShakeIntensity = clamp(
       (kb.isHeld('Space') ? 1 : 0) + this.mouseShakeEnergy * 0.9,
@@ -394,6 +405,7 @@ export class ChromaInputAdapter {
       cycleSurfaceOrContract,
       confirm,
       toggleMute,
+      toggleShowcaseUi,
       verticalHoldSec: this.gyroState.verticalHoldSec,
     };
   }

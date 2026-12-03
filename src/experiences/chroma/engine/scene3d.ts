@@ -27,6 +27,7 @@ export interface ChromaSceneRenderState {
   rulerAnchorY: number;
   rulerAngleRad: number;
   isCalibrating: boolean;
+  showcaseMode?: boolean;
   timeSec: number;
   dt: number;
 }
@@ -843,18 +844,25 @@ export class ChromaScene3D {
     const impactY = (0.5 - state.aimY) * WALL_H;
     this.hitPoint.set(impactX, impactY, 0.02);
 
-    // Smooth architectural camera parallax following wrist/pointer
-    const camAlpha = expSmoothingAlpha(dt, 4.2);
-    const targetCamX = (state.aimX - 0.5) * 0.56;
-    const targetCamY = 0.05 + (0.5 - state.aimY) * 0.32;
+    // Smooth architectural camera parallax following wrist/pointer (or gallery showcase framing)
+    const isShowcase = Boolean(state.showcaseMode);
+    const camAlpha = expSmoothingAlpha(dt, isShowcase ? 2.6 : 4.2);
+    const targetCamX = isShowcase
+      ? (state.aimX - 0.5) * 0.72 + Math.sin(state.timeSec * 0.35) * 0.16
+      : (state.aimX - 0.5) * 0.56;
+    const targetCamY = isShowcase
+      ? 0.08 + (0.5 - state.aimY) * 0.28
+      : 0.05 + (0.5 - state.aimY) * 0.32;
     this.camX += (targetCamX - this.camX) * camAlpha;
     this.camY += (targetCamY - this.camY) * camAlpha;
-    this.camera.position.set(this.camX, this.camY, this.baseCameraZ);
-    this.camera.lookAt(this.camX * 0.25, this.camY * 0.2, 0);
+    const targetZ = isShowcase ? this.baseCameraZ * 1.04 : this.baseCameraZ;
+    this.camera.position.set(this.camX, this.camY, targetZ);
+    this.camera.lookAt(this.camX * 0.2, this.camY * 0.18, 0);
 
     // --- Update Foreground 3D Aerosol Can Kinematics ---
-    this.canRoot.visible = !state.isCalibrating;
-    if (!state.isCalibrating) {
+    const hideTools = state.isCalibrating || isShowcase;
+    this.canRoot.visible = !hideTools;
+    if (!hideTools) {
       // Spring recoil on mixing ball impact / manual shake
       if (state.topHitImpulse > 0.05) {
         this.shakeVelY += state.topHitImpulse * 3.4;
@@ -935,7 +943,7 @@ export class ChromaScene3D {
     }
 
     // --- Volumetric Aerosol Mist Cone & Pigment Bounce Light ---
-    const spraying = !state.isCalibrating && state.effectiveFlow > 0.02;
+    const spraying = !hideTools && state.effectiveFlow > 0.02;
     this.canRoot.updateMatrixWorld(true);
     this.nozzleTipMarker.getWorldPosition(this.nozzleWorldPos);
 
@@ -985,8 +993,8 @@ export class ChromaScene3D {
       state.distance
     );
 
-    // --- Projected 3D Reticle ---
-    this.reticleMesh.visible = !state.isCalibrating && !state.peelReady;
+    // --- Projected 3D Reticle (stays visible while peelReady so user can keep detailing until they peel!) ---
+    this.reticleMesh.visible = !hideTools && state.peelProgress <= 0.02;
     if (this.reticleMesh.visible) {
       const distScale = 0.72 + state.distance * 1.48;
       const rxWorld = ((state.nozzle.baseRadiusPx * 1.38 * distScale) / WALL_TEX_W) * WALL_W * 2;
@@ -1008,7 +1016,7 @@ export class ChromaScene3D {
     }
 
     // --- 3D Masking Straight-Edge Ruler (Freewall) ---
-    this.rulerGroup.visible = !state.isCalibrating && state.rulerActive;
+    this.rulerGroup.visible = !hideTools && state.rulerActive;
     if (this.rulerGroup.visible) {
       const rulerX = (state.rulerAnchorX - 0.5) * WALL_W;
       const rulerY = (0.5 - state.rulerAnchorY) * WALL_H;

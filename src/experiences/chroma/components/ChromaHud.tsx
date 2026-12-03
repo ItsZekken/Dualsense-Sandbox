@@ -17,6 +17,7 @@ interface ChromaHudProps {
   onSelectPigment: (id: string) => void;
   onSelectSurface: (id: SurfaceId) => void;
   onNextContract: () => void;
+  onPeelStencil: () => void;
   onToggleGrip: () => void;
   onRecenter: () => void;
   onUndo: () => void;
@@ -32,6 +33,7 @@ export function ChromaHud({
   onSelectPigment,
   onSelectSurface,
   onNextContract,
+  onPeelStencil,
   onToggleGrip,
   onRecenter,
   onUndo,
@@ -184,17 +186,36 @@ export function ChromaHud({
         </div>
       </div>
 
-      {/* Center Alert Banner (Low PSI Shake Cue or Stencil Peel Cue) */}
-      <div className="flex flex-col items-center gap-2 pointer-events-none">
+      {/* Top-Center Contextual Action Cue (Never blocks the mural center!) */}
+      <div className="fixed top-16 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 pointer-events-none">
         {hud.lowPressure && (
-          <div className="px-4 py-1.5 border border-[#ff3b30]/60 bg-[#0b0c0e]/85 font-mono text-[10px] tracking-[0.24em] text-[#ff5a3c] uppercase">
+          <div className="px-4 py-1.5 border border-[#ff3b30]/60 bg-[#0b0c0e]/85 backdrop-blur-md font-mono text-[10px] tracking-[0.22em] text-[#ff5a3c] uppercase">
             LOW PSI · {isPad ? 'SHAKE CAN' : 'HOLD SPACE / SHAKE MOUSE'}
           </div>
         )}
         {hud.mode === 'contracts' && hud.peelReady && (
-          <div className="px-4 py-1.5 border border-[#38f2b8]/70 bg-[#0b0c0e]/88 font-mono text-[10px] tracking-[0.24em] text-[#38f2b8] uppercase">
-            {isPad ? 'SLIDE TOUCHPAD → PEEL STENCIL' : 'DRAG ACROSS WALL → PEEL STENCIL'} (
-            {Math.round(hud.peelProgress * 100)}%)
+          <div className="pointer-events-auto flex items-center gap-3 px-3.5 py-2 border border-[#38f2b8]/65 bg-[#0b0c0e]/90 backdrop-blur-md shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+            <div className="flex flex-col">
+              <span className="font-mono text-[9.5px] font-semibold tracking-[0.2em] text-[#38f2b8] uppercase">
+                LAYER {hud.layerIndex + 1}/{hud.layerTotal} READY ({Math.round(hud.coveragePct)}%)
+              </span>
+              <span className="font-mono text-[8.5px] tracking-[0.14em] text-white/55 uppercase">
+                {isPad
+                  ? 'KEEP PAINTING · OR SLIDE TOUCHPAD → / PRESS [✕]'
+                  : 'KEEP DETAILING · OR PEEL STENCIL WHEN READY'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onPeelStencil}
+              className="px-3 py-1.5 bg-[#38f2b8] text-[#07090c] font-mono text-[10px] font-bold tracking-[0.18em] uppercase hover:brightness-110 active:scale-95 transition-all whitespace-nowrap cursor-pointer"
+            >
+              {hud.peelProgress > 0.02
+                ? `PEELING ${Math.round(hud.peelProgress * 100)}%`
+                : isPad
+                  ? 'PEEL [✕]'
+                  : 'PEEL STENCIL [ENTER]'}
+            </button>
           </div>
         )}
       </div>
@@ -252,6 +273,17 @@ export function ChromaHud({
           {hud.mode === 'contracts' ? (
             <>
               <span className="text-white/45">{hud.layerLabel}</span>
+              <div className="relative w-16 h-1.5 bg-white/10 overflow-hidden">
+                <div
+                  className="h-full origin-left transition-transform duration-100"
+                  style={{
+                    transform: `scaleX(${Math.min(1, hud.coveragePct / 100).toFixed(3)})`,
+                    backgroundColor: hud.peelReady ? '#38f2b8' : '#ff5a1f',
+                  }}
+                />
+                {/* 85% ready threshold tick */}
+                <div className="absolute top-0 bottom-0 left-[85%] w-px bg-white/45" />
+              </div>
               <span
                 className={`font-bold tabular-nums ${
                   hud.peelReady ? 'text-[#38f2b8]' : 'text-white'
