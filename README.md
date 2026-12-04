@@ -5,6 +5,7 @@
 **Controller-ready WebHID playground engineered for the Sony PlayStation 5 DualSense & DualSense Edge.**  
 *Adaptive Triggers · Dual-Actuator Haptics · 6-Axis IMU · Capacitive Touchpad · RGB Lightbar · Procedural Binaural Audio*
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-FF5A1F?style=flat-square&logo=github&logoColor=white)](https://itszekken.github.io/Dualsense-Sandbox/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev/)
@@ -17,7 +18,9 @@
 
 ## Overview
 
-**DualSense Sandbox** is a console-first web application built around a unified **WebHID** hardware core and three zero-asset procedural experiences (100% Canvas 2D + procedural Web Audio API). Pair your DualSense once from the Hub and move seamlessly between experiences with native adaptive trigger effects, live lightbar telemetry, player LED slot indicators, and a built-in **Sensor Lab**.
+**DualSense Sandbox** is a console-first web application built around a unified **WebHID** hardware core and four procedural experiences (Canvas 2D, Three.js PBR, and procedural Web Audio API). Pair your DualSense once from the Hub and move seamlessly between experiences with native adaptive trigger effects, live lightbar telemetry, player LED slot indicators, and a built-in **Sensor Lab**.
+
+> **Live Demo (HTTPS / WebHID-ready):** [itszekken.github.io/Dualsense-Sandbox](https://itszekken.github.io/Dualsense-Sandbox/)
 
 ---
 
@@ -80,7 +83,7 @@ src/
 │       ├── types.ts             # ExperienceMetadata & ExperienceProps contract
 │       └── registry.ts          # Central lazy-loaded experience registry
 ├── shell/                       # Console OS UI
-│   ├── ConsoleHub.tsx           # 3-column full-viewport elastic Hero stage
+│   ├── ConsoleHub.tsx           # 4-column full-viewport elastic Hero stage
 │   ├── ExperienceHost.tsx       # Smooth transitions + radial HOLD · HUB exit ring
 │   ├── hubNavigation.ts         # Pure navigation, stick debounce & R2 detent state machine
 │   ├── hubInput.ts              # Hub DualSense input, lightbar & micro-tick haptics
@@ -120,7 +123,7 @@ npm run dev
 # Strict TypeScript check
 npm run lint
 
-# Run all unit tests (protocol, Hub navigation, and all 3 engines)
+# Run all unit tests (protocol, Hub navigation, and all 4 engines)
 npm test
 
 # Production build (code-split chunks per experience)
